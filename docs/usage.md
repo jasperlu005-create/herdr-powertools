@@ -302,7 +302,7 @@ Example cache with illustrative timestamps in Unix milliseconds
 }
 ```
 
-Use the actual reset times. The Claude cache and the [local quota file](#add-a-local-quota-source) have different formats. Only include a Claude window when both fields are present. Zero is valid. If neither window is present, leave the file untouched. Replace the file atomically and keep it private. Agent Usage uses the file’s modification time for the age of the reading. Existing scripts using ISO reset dates or the optional `week` history can keep writing them.
+Use the actual reset times. The Claude cache and the [local quota file](#add-a-local-quota-source) have different formats. Only include a Claude window when both fields are present. Zero is valid. If neither window is present, leave the file untouched. Replace the file atomically and keep it private. Agent Usage uses the file’s modification time for the age of the reading. Existing scripts using ISO reset dates or the optional `week` history can keep writing them. The bundled helper writes that history too, and a `fiveHourWindow` of the same shape: it keeps each Claude Code session's last reading, so an idle session redrawing an older reading can't lower the cache, while a reset of the limit inside the window still shows at once.
 
 ---
 

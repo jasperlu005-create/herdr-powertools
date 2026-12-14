@@ -54,7 +54,10 @@ test('Claude helper writes just the fields the existing limits poll reads, inclu
   const { home, cache, run } = fixture(t);
   assert.equal(run([statusline], input), 'week 21%\n');
   const saved = fs.readFileSync(cache, 'utf8');
-  assert.deepEqual(JSON.parse(saved), { fiveHour: 0, fiveHourResets: five * 1000, sevenDay: 21, sevenDayResets: week * 1000 });
+  const { week: w, fiveHourWindow: h, ...fields } = JSON.parse(saved);
+  assert.deepEqual(fields, { fiveHour: 0, fiveHourResets: five * 1000, sevenDay: 21, sevenDayResets: week * 1000 });
+  assert.deepEqual([w.resets, w.peak, h.resets, h.peak], [week * 1000, 21, five * 1000, 0]);
+  assert.ok(!saved.includes('not-for-the-cache'), 'the session id is kept only as a hash');
   for (const bad of ['{', '{}', '{"rate_limits":{"seven_day":{"used_percentage":null,"resets_at":42}}}']) {
     assert.equal(run([statusline], bad), '');
     assert.equal(fs.readFileSync(cache, 'utf8'), saved);
@@ -64,6 +67,68 @@ test('Claude helper writes just the fields the existing limits poll reads, inclu
   assert.equal(doc.limits.claude.week.pct, 21);
   assert.equal(doc.limits.claude.week.resets, week * 1000);
   assert.deepEqual(fs.readdirSync(path.dirname(cache)), ['.usage-cache.json']);
+});
+
+// The statusline's input of one session's last reply: { session, week, fiveHour } as percentages.
+const said = (session, weekPct, fivePct) => JSON.stringify({ session_id: session, rate_limits: {
+  ...(fivePct === undefined ? {} : { five_hour: { used_percentage: fivePct, resets_at: five } }),
+  ...(weekPct === undefined ? {} : { seven_day: { used_percentage: weekPct, resets_at: week } }),
+} });
+
+test('Claude helper: an idle session\'s older reading puts nothing back, in either window', t => {
+  const { home, cache, run } = fixture(t);
+  run([statusline], said('a', 57, 20));
+  run([statusline], said('b', 59, 24)); // b replied last
+  const read = () => JSON.parse(fs.readFileSync(cache, 'utf8'));
+  assert.deepEqual([read().sevenDay, read().fiveHour], [59, 24]);
+  // a redraws with its own last reply's reading: nothing moved, the file isn't written.
+  const before = fs.readFileSync(cache, 'utf8');
+  run([statusline], said('a', 57, 20));
+  assert.equal(fs.readFileSync(cache, 'utf8'), before);
+  // A session the helper hasn't seen, with an older reading, only joins `seen`.
+  run([statusline], said('c', 40, 9));
+  assert.deepEqual([read().sevenDay, read().fiveHour], [59, 24]);
+  // A reading a few points under the peak from a session that moved is noise, not a reset.
+  run([statusline], said('a', 58, 22));
+  assert.deepEqual([read().sevenDay, read().fiveHour], [59, 24]);
+  const doc = JSON.parse(run([path.join(here, 'collect.mjs'), '--limits', '--no-state', '--home', home]));
+  assert.deepEqual([doc.limits.claude.week.pct, doc.limits.claude.fiveHour.pct], [59, 24]);
+});
+
+test('Claude helper: a reset inside the window is believed at once, and idle sessions don\'t undo it', t => {
+  const { home, cache, run } = fixture(t);
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'quota-helpers-state-'));
+  t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  const poll = () => JSON.parse(run([path.join(here, 'collect.mjs'), '--limits', '--state', state, '--home', home])).limits.claude;
+  run([statusline], said('a', 96, 80));
+  run([statusline], said('b', 90, 70));
+  assert.deepEqual([poll().week.pct, poll().fiveHour.pct], [96, 80]);
+  // The limit is reset with the window's reset time unchanged: a's next reply reads 69.
+  run([statusline], said('a', 69, 10));
+  const c = JSON.parse(fs.readFileSync(cache, 'utf8'));
+  assert.deepEqual([c.sevenDay, c.week.peak, c.fiveHour], [69, 69, 10]);
+  assert.equal(c.week.samples.length, 1); // they start again at the reset
+  const r = poll();
+  assert.deepEqual([r.week.pct, r.week.restarts.length, r.fiveHour.pct], [69, 1, 10]);
+  // b, idle since before the reset, redraws with 90: still 69.
+  run([statusline], said('b', 90, 70));
+  assert.deepEqual([poll().week.pct, poll().fiveHour.pct], [69, 10]);
+  // b replies after the reset: its reading moved, and a rise from there counts.
+  run([statusline], said('b', 71, 12));
+  assert.deepEqual([poll().week.pct, poll().fiveHour.pct], [71, 12]);
+});
+
+test('Claude helper keeps a window the reading leaves out, until it resets', t => {
+  const { cache, run } = fixture(t);
+  run([statusline], said('a', 30, 15));
+  run([statusline], said('a', 31)); // no five_hour in this reply
+  const c = JSON.parse(fs.readFileSync(cache, 'utf8'));
+  assert.deepEqual([c.sevenDay, c.fiveHour, c.fiveHourResets], [31, 15, five * 1000]);
+  // A five-hour window already past is dropped.
+  fs.writeFileSync(cache, JSON.stringify({ ...c, fiveHourResets: now - 1000, fiveHourWindow: { ...c.fiveHourWindow, resets: now - 1000 } }));
+  run([statusline], said('a', 32));
+  const d = JSON.parse(fs.readFileSync(cache, 'utf8'));
+  assert.deepEqual([d.sevenDay, 'fiveHour' in d, 'fiveHourWindow' in d], [32, false, false]);
 });
 
 test('a custom statusline keeps its display and stdin while the helper supplies the quota cache', t => {
