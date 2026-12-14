@@ -69,8 +69,9 @@ test('Claude helper writes just the fields the existing limits poll reads, inclu
   assert.deepEqual(fs.readdirSync(path.dirname(cache)), ['.usage-cache.json']);
 });
 
-// The statusline's input of one session's last reply: { session, week, fiveHour } as percentages.
-const said = (session, weekPct, fivePct) => JSON.stringify({ session_id: session, rate_limits: {
+// The statusline's input of one session's last reply: { session, week, fiveHour } as percentages,
+// and the session's API time so far (cost.total_api_duration_ms), when given.
+const said = (session, weekPct, fivePct, api) => JSON.stringify({ session_id: session, ...(api === undefined ? {} : { cost: { total_api_duration_ms: api } }), rate_limits: {
   ...(fivePct === undefined ? {} : { five_hour: { used_percentage: fivePct, resets_at: five } }),
   ...(weekPct === undefined ? {} : { seven_day: { used_percentage: weekPct, resets_at: week } }),
 } });
@@ -116,6 +117,29 @@ test('Claude helper: a reset inside the window is believed at once, and idle ses
   // b replies after the reset: its reading moved, and a rise from there counts.
   run([statusline], said('b', 71, 12));
   assert.deepEqual([poll().week.pct, poll().fiveHour.pct], [71, 12]);
+});
+
+test('Claude helper: a new session\'s reset is believed at its next reply, the same reading included', t => {
+  const { home, cache, run } = fixture(t);
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'quota-helpers-state-'));
+  t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  const poll = () => JSON.parse(run([path.join(here, 'collect.mjs'), '--limits', '--state', state, '--home', home])).limits.claude;
+  const read = () => JSON.parse(fs.readFileSync(cache, 'utf8'));
+  run([statusline], said('a', 96, 80, 5000)); // a, then closed
+  // After a reset inside the window, b is opened: its first reading may as well be an idle one's.
+  run([statusline], said('b', 69, 10, 1000));
+  assert.deepEqual([read().sevenDay, read().fiveHour], [96, 80]);
+  // b redrawing, with no API call since: nothing new, the file isn't written.
+  const before = fs.readFileSync(cache, 'utf8');
+  run([statusline], said('b', 69, 10, 1000));
+  assert.equal(fs.readFileSync(cache, 'utf8'), before);
+  // b's next reply reads the same percentages, but its API time grew: a fresh reading, the reset.
+  run([statusline], said('b', 69, 10, 1800));
+  assert.deepEqual([read().sevenDay, read().fiveHour], [69, 10]);
+  assert.deepEqual([poll().week.pct, poll().fiveHour.pct], [69, 10]);
+  // a's session, idle at 96 with its API time unchanged, puts nothing back.
+  run([statusline], said('a', 96, 80, 5000));
+  assert.deepEqual([read().sevenDay, read().fiveHour], [69, 10]);
 });
 
 test('Claude helper keeps a window the reading leaves out, until it resets', t => {
