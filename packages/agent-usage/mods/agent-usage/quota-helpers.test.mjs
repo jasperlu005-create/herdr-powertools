@@ -142,6 +142,26 @@ test('Claude helper: a new session\'s reset is believed at its next reply, the s
   assert.deepEqual([read().sevenDay, read().fiveHour], [69, 10]);
 });
 
+test('Claude helper: a redraw that only brings a session\'s API time leaves the peak', t => {
+  const { cache, run } = fixture(t);
+  const read = () => JSON.parse(fs.readFileSync(cache, 'utf8'));
+  run([statusline], said('x', 96, 80)); // x's entry without an API time
+  run([statusline], said('y', 96, 80, 500));
+  run([statusline], said('a', 96, 80, 10));
+  run([statusline], said('a', 69, 10, 20)); // the reset
+  assert.deepEqual([read().sevenDay, read().fiveHour], [69, 10]);
+  // x redraws with its API time for the first time: recorded, nothing put back.
+  run([statusline], said('x', 96, 80, 5));
+  assert.deepEqual([read().sevenDay, read().fiveHour], [69, 10]);
+  assert.equal(read().week.seen[Object.keys(read().week.seen).find((k) => read().week.seen[k][2] === 5)][0], 96);
+  // y restarted with a smaller API time: recorded, nothing put back.
+  run([statusline], said('y', 96, 80, 100));
+  assert.deepEqual([read().sevenDay, read().fiveHour], [69, 10]);
+  // From there a reply of x's (its API time grew) counts as usual.
+  run([statusline], said('x', 70, 12, 9));
+  assert.deepEqual([read().sevenDay, read().fiveHour], [70, 12]);
+});
+
 test('Claude helper keeps a window the reading leaves out, until it resets', t => {
   const { cache, run } = fixture(t);
   run([statusline], said('a', 30, 15));

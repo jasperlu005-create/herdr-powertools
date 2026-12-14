@@ -37,7 +37,10 @@ function step(win, pct, resets, id, api, now) {
   if (id) seen[id] = entry(moved ? now : was[1]);
   const ids = Object.keys(seen);
   if (ids.length > SEEN_MOST) for (const k of ids.sort((a, b) => seen[a][1] - seen[b][1]).slice(0, ids.length - SEEN_MOST)) delete seen[k];
-  const reset = Boolean(was) && (moved || called) && pct <= win.peak - RESET_POINTS;
+  // Only a fresh reading moves the peak: a redraw that only brings the session's API time (its
+  // first, or a smaller one after a restart) records it and leaves the peak as it was.
+  if (!moved && !called) return { ...win, seen };
+  const reset = Boolean(was) && pct <= win.peak - RESET_POINTS;
   const peak = reset ? pct : Math.max(win.peak, pct);
   const samples = reset ? [[now, pct]]
     : peak > win.peak ? [...win.samples.filter((x) => x[0] >= now - SAMPLE_MS), [now, peak]] : win.samples;
