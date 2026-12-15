@@ -15,9 +15,10 @@ import { join } from 'node:path';
 // rises, but at a reset of the limit inside the window (the reset time stays): a session it
 // knows with a fresh reading RESET_POINTS or more under the peak. A reading is fresh when the
 // session made an API call since its last one (its API time grew) or, without that time, when
-// it moved. An idle session's redraw is neither, and one it hasn't seen yet can only raise the
-// peak until its next reply. The top-level fields are the peak, so `fiveHour` is judged as well;
-// the weekly window's `week` is what claudeLimits() in collect.mjs reads as `judged`.
+// it moved: an older reading put back with its older API time is not. An idle session's redraw
+// is neither, and one it hasn't seen yet can only raise the peak until its next reply. The
+// top-level fields are the peak, so `fiveHour` is judged as well; the weekly window's `week` is
+// what claudeLimits() in collect.mjs reads as `judged`.
 const RESET_POINTS = 5;
 const SEEN_MOST = 64; // sessions kept per window, the most recently moved
 const SAMPLE_MS = 3 * 3600_000; // the peak's recent rises, for the burst line
@@ -31,7 +32,8 @@ function step(win, pct, resets, id, api, now) {
   }
   const was = id ? win.seen[id] : undefined;
   const moved = !was || was[0] !== pct;
-  const called = was && api !== null && Number.isFinite(was[2]) && api > was[2];
+  const timed = Boolean(was) && api !== null && Number.isFinite(was[2]); // API time on both readings
+  const called = timed && api > was[2];
   if (!moved && !called && (api === null || was[2] === api)) return win; // a redraw: nothing new
   const seen = { ...win.seen };
   if (id) seen[id] = entry(moved ? now : was[1]);
@@ -40,22 +42,37 @@ function step(win, pct, resets, id, api, now) {
   // Only a fresh reading moves the peak: a redraw that only brings the session's API time (its
   // first, or a smaller one after a restart) records it and leaves the peak as it was.
   if (!moved && !called) return { ...win, seen };
-  const reset = Boolean(was) && pct <= win.peak - RESET_POINTS;
+  // A reset needs a fresh reading of a session it knows: its API time grew when both readings
+  // have one (an older reading put back with its older API time is not), else its reading moved.
+  const reset = Boolean(was) && (timed ? called : moved) && pct <= win.peak - RESET_POINTS;
   const peak = reset ? pct : Math.max(win.peak, pct);
   const samples = reset ? [[now, pct]]
     : peak > win.peak ? [...win.samples.filter((x) => x[0] >= now - SAMPLE_MS), [now, peak]] : win.samples;
   return { resets, peak, samples, seen };
 }
 
-// The cache's window, when it is one this helper wrote and it hasn't reset yet.
+// The cache's window, when it hasn't reset yet: one this helper wrote, or else the reading an
+// older helper or another script wrote (the four fields, maybe a `week` without `seen`) as its
+// peak, with no session seen yet, so the first readings after an upgrade can't be a reset.
 function cached(c, key, meta, now) {
   const w = c?.[meta];
-  if (!w || typeof w !== 'object' || w.resets !== c[key + 'Resets'] || !Number.isSafeInteger(w.resets) || w.resets <= now) return null;
-  if (!Number.isFinite(w.peak) || !w.seen || typeof w.seen !== 'object' || !Array.isArray(w.samples)) return null;
+  if (!w || typeof w !== 'object' || !w.seen || typeof w.seen !== 'object') return older(c, key, meta, now);
+  if (w.resets !== c[key + 'Resets'] || !Number.isSafeInteger(w.resets) || w.resets <= now) return null;
+  if (!Number.isFinite(w.peak) || !Array.isArray(w.samples)) return null;
   const seen = {};
   for (const [k, e] of Object.entries(w.seen)) if (Array.isArray(e) && Number.isFinite(e[0]) && Number.isFinite(e[1])) seen[k] = Number.isFinite(e[2]) ? [e[0], e[1], e[2]] : [e[0], e[1]];
   const samples = w.samples.filter((x) => Array.isArray(x) && Number.isFinite(x[0]) && Number.isFinite(x[1]));
   return { resets: w.resets, peak: w.peak, samples, seen };
+}
+
+function older(c, key, meta, now) {
+  const ms = (x) => (typeof x === 'number' ? x : typeof x === 'string' ? Date.parse(x) : NaN);
+  const pct = c?.[key], resets = ms(c?.[key + 'Resets']);
+  if (!Number.isFinite(pct) || pct < 0 || pct > 100 || !Number.isSafeInteger(resets) || resets <= now) return null;
+  const w = c[meta] && typeof c[meta] === 'object' && ms(c[meta].resets) === resets ? c[meta] : null;
+  const samples = Array.isArray(w?.samples) ? w.samples.filter((x) => Array.isArray(x) && Number.isFinite(x[0]) && Number.isFinite(x[1])).map((x) => [x[0], x[1]]) : [];
+  const peak = Math.max(pct, Number.isFinite(w?.peak) ? w.peak : -Infinity);
+  return { resets, peak, samples, seen: {} };
 }
 
 function save(reading, session, apiMs) {

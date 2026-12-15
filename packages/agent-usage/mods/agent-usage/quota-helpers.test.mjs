@@ -162,6 +162,59 @@ test('Claude helper: a redraw that only brings a session\'s API time leaves the 
   assert.deepEqual([read().sevenDay, read().fiveHour], [70, 12]);
 });
 
+test('Claude helper: upgrading from the cache an older helper wrote keeps its readings, and no reset', t => {
+  const { home, cache, run } = fixture(t);
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'quota-helpers-state-'));
+  t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  const poll = () => JSON.parse(run([path.join(here, 'collect.mjs'), '--limits', '--state', state, '--home', home])).limits.claude;
+  // The helper before the upgrade wrote the four fields alone.
+  fs.mkdirSync(path.dirname(cache), { recursive: true });
+  fs.writeFileSync(cache, JSON.stringify({ fiveHour: 24, fiveHourResets: five * 1000, sevenDay: 50, sevenDayResets: week * 1000 }));
+  assert.deepEqual([poll().week.pct, poll().fiveHour.pct], [50, 24]);
+  // After the upgrade, an idle session redraws an older weekly reading, without a five-hour one.
+  run([statusline], said('idle', 40));
+  let r = poll();
+  assert.deepEqual([r.week.pct, r.week.restarts.length, r.fiveHour?.pct], [50, 0, 24]);
+  // The active session replies with the same readings as before: still no reset.
+  run([statusline], said('active', 50, 24));
+  r = poll();
+  assert.deepEqual([r.week.pct, r.week.restarts.length, r.fiveHour.pct], [50, 0, 24]);
+  // The active session's next reply after a real reset still shows it at once.
+  run([statusline], said('active', 30, 5));
+  r = poll();
+  assert.deepEqual([r.week.pct, r.week.restarts.length, r.fiveHour.pct], [30, 1, 5]);
+});
+
+test('Claude helper: a lower reading with API time gone back is no reset, but one without API time is', t => {
+  const { home, cache, run } = fixture(t);
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'quota-helpers-state-'));
+  t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  const poll = () => JSON.parse(run([path.join(here, 'collect.mjs'), '--limits', '--state', state, '--home', home])).limits.claude;
+  // One session, the reset times unchanged.
+  run([statusline], said('a', 40, 20, 1000));
+  assert.deepEqual([poll().week.pct, poll().fiveHour.pct], [40, 20]);
+  run([statusline], said('a', 50, 30, 5000));
+  assert.deepEqual([poll().week.pct, poll().fiveHour.pct], [50, 30]);
+  // The older reading again, its API time back at 1000: not fresh, so no reset.
+  run([statusline], said('a', 40, 20, 1000));
+  let r = poll();
+  assert.deepEqual([r.week.pct, r.week.restarts.length, r.fiveHour.pct], [50, 0, 30]);
+  // A reply after it (API time grew) reading as low is the reset.
+  run([statusline], said('a', 40, 20, 6000));
+  r = poll();
+  assert.deepEqual([r.week.pct, r.week.restarts.length, r.fiveHour.pct], [40, 1, 20]);
+
+  // Without API time, the reading moving is what counts: 50, then 40, is a reset.
+  fs.rmSync(cache);
+  fs.rmSync(state, { recursive: true, force: true });
+  fs.mkdirSync(state);
+  run([statusline], said('b', 50, 30));
+  assert.deepEqual([poll().week.pct, poll().fiveHour.pct], [50, 30]);
+  run([statusline], said('b', 40, 20));
+  r = poll();
+  assert.deepEqual([r.week.pct, r.week.restarts.length, r.fiveHour.pct], [40, 1, 20]);
+});
+
 test('Claude helper keeps a window the reading leaves out, until it resets', t => {
   const { cache, run } = fixture(t);
   run([statusline], said('a', 30, 15));
