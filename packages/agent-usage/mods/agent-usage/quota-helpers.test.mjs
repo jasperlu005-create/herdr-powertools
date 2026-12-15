@@ -185,6 +185,23 @@ test('Claude helper: upgrading from the cache an older helper wrote keeps its re
   assert.deepEqual([r.week.pct, r.week.restarts.length, r.fiveHour.pct], [30, 1, 5]);
 });
 
+test('Claude helper: an older cache\'s weekly history counts its samples too, as the readers do', t => {
+  const { home, cache, run } = fixture(t);
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'quota-helpers-state-'));
+  t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  const poll = () => JSON.parse(run([path.join(here, 'collect.mjs'), '--limits', '--state', state, '--home', home])).limits.claude;
+  // A script's cache with a `week` history but no `seen`: read as 63, the highest of the three.
+  fs.mkdirSync(path.dirname(cache), { recursive: true });
+  fs.writeFileSync(cache, JSON.stringify({ sevenDay: 50, sevenDayResets: week * 1000, week: { resets: week * 1000, peak: 52, samples: [[now - 60_000, 63]] } }));
+  assert.equal(poll().week.pct, 63);
+  // A reply with a five-hour reading alone keeps the week at 63.
+  run([statusline], said('a', undefined, 12));
+  const c = JSON.parse(fs.readFileSync(cache, 'utf8'));
+  assert.deepEqual([c.sevenDay, c.week.peak, c.fiveHour], [63, 63, 12]);
+  const r = poll();
+  assert.deepEqual([r.week.pct, r.week.restarts.length, r.fiveHour.pct], [63, 0, 12]);
+});
+
 test('Claude helper: a lower reading with API time gone back is no reset, but one without API time is', t => {
   const { home, cache, run } = fixture(t);
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'quota-helpers-state-'));

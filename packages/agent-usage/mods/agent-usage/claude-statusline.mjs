@@ -51,9 +51,10 @@ function step(win, pct, resets, id, api, now) {
   return { resets, peak, samples, seen };
 }
 
-// The cache's window, when it hasn't reset yet: one this helper wrote, or else the reading an
-// older helper or another script wrote (the four fields, maybe a `week` without `seen`) as its
-// peak, with no session seen yet, so the first readings after an upgrade can't be a reset.
+// The cache's window, when it hasn't reset yet: one this helper wrote, or else what an older
+// helper or another script wrote (the four fields, maybe a `week` without `seen`), its highest
+// reading as the peak and no session seen yet, so the first readings after an upgrade can't be a
+// reset.
 function cached(c, key, meta, now) {
   const w = c?.[meta];
   if (!w || typeof w !== 'object' || !w.seen || typeof w.seen !== 'object') return older(c, key, meta, now);
@@ -71,7 +72,8 @@ function older(c, key, meta, now) {
   if (!Number.isFinite(pct) || pct < 0 || pct > 100 || !Number.isSafeInteger(resets) || resets <= now) return null;
   const w = c[meta] && typeof c[meta] === 'object' && ms(c[meta].resets) === resets ? c[meta] : null;
   const samples = Array.isArray(w?.samples) ? w.samples.filter((x) => Array.isArray(x) && Number.isFinite(x[0]) && Number.isFinite(x[1])).map((x) => [x[0], x[1]]) : [];
-  const peak = Math.max(pct, Number.isFinite(w?.peak) ? w.peak : -Infinity);
+  // The highest of the reading, the peak and the samples, as limits.fromCache() reads such a cache.
+  const peak = Math.max(pct, Number.isFinite(w?.peak) ? w.peak : -Infinity, ...samples.map((x) => x[1]));
   return { resets, peak, samples, seen: {} };
 }
 
